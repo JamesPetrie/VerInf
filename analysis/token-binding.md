@@ -1,7 +1,9 @@
 # Design: Binding committed input and output tokens to pre-recorded commitments (AES + SHA-256)
 
 **Status:** design, not implemented; the §6 parameter decisions were pinned 2026-07-05
-against the interlock protocol v6 (§9), the token-side selection design is §10, and the
+against the interlock protocol v6 (§9), the keystream rule was revised 2026-12-09 to one
+keystream per session addressed by transcript position (§9.5), the token-side selection
+design is §10, and the
 implementation roadmap is §12. Binds **both** the committed input
 (prompt) tokens and the committed output (decoded) tokens to commitments recorded
 independently at generation time, so the proof attests to the *real* input→output
@@ -128,6 +130,12 @@ Copy/equality linear constraints link:
 - each `EmbeddingLookupClaim` prompt-token input  →  the bytes feeding `AES(·, key_in)`;
 - each `MaxClaim`/`InfoFinalizeClaim` output `tok` →  the bytes feeding `AES(·, key_out)`.
 
+Under the session keystream rule (§9.5) the link is also positional: a packet with public
+start position `pos` binds exactly the tokens at context positions `[pos, pos + n)` (the
+positions RoPE, the causal mask and the scored-position list use), and its AES counter
+blocks are pinned from that same `pos`. A recorded packet therefore cannot be re-read at
+another position.
+
 Without this wiring the binding would attest to a *different* token set than the one
 actually used/bounded — a soundness hole — so each link is mandatory and gets its own
 negative test.
@@ -158,16 +166,18 @@ negligible.)
 
 ## 6. Open decisions (pin against the external recorder)
 Most of these were settled on 2026-07-05 against the interlock protocol (v6) — see §9.
-- ~~One combined record vs. separate input/output records~~ — **decided** (§9.1): one key
-  per request/response pair (shared `H2` = `KEY_COMMIT`), separate `H1` per direction.
+- ~~One combined record vs. separate input/output records~~ — **decided** (§9.1, widened
+  2026-12-09 by §9.5): one key material per session (shared `H2` = `KEY_COMMIT`), one
+  `H1` per packet.
 - ~~Hash~~ — **decided** (§9.2): SHA-256 at the packet level.
 - ~~AES mode~~ — **decided** (§9.3): CTR, GCM-ciphertext-compatible; GHASH deferred.
 - ~~Token packing~~ — **decided pending recomputation-design review** (§9.4): fixed
   4-byte little-endian units.
 - **Where `H1/H2` are recorded and by whom** — instantiated by the interlock design
   (§9.1), still the load-bearing trust assumption to state wherever the bound is reported.
-- **Per-packet CTR counter-offset rule** for multi-packet streams — open (§9.4), pin
-  jointly with the recomputation design.
+- ~~Per-packet CTR counter-offset rule~~ for multi-packet streams — **decided 2026-12-09**
+  (§9.5): one keystream per session; the token at transcript position `p` uses keystream
+  bytes `[4p, 4p+4)`, whichever direction and packet carries it.
 
 ## 7. Implementation sketch (superseded by the §12 roadmap; kept for the gadget order)
 1. `AesSbox`/XOR `paired_tlookup` tables + a `word_extract` byte decomposition of tokens;
@@ -209,13 +219,17 @@ header at request time — committed **before the response exists**, which is wh
 key chosen retroactively to fit a covert payload. One key per request/response pair (v6
 spec decision 1): shared `H2`, separate `H1` per direction. This resolves §3's "who
 records `H1/H2`" for the interlock deployment; the assumption to state is now "the
-interlock certificate chain is sound."
+interlock certificate chain is sound." (Revised 2026-12-09, §9.5: one key material per
+*session*, carried in the session's first request header and so still committed before
+any response exists; one `H1` per packet, in either direction.)
 
 **Key-material layout (pinned at P0, flag for review):** `key (16) || iv_in (12) ||
 iv_out (12)`, 40 bytes, hashed as-is for `H2`. The per-direction IVs must be
 **distinct**: one key covers both streams (v6 decision 1), and under CTR a shared
 `(key, IV)` would reuse keystream across the request and response, leaking the XOR of
 the two token streams. The reference recorder rejects `iv_in == iv_out`.
+*Superseded 2026-12-09 by §9.5: `key (16) || iv (12)`, 28 bytes. The request and response
+no longer need separate IVs, because they occupy disjoint positions of one keystream.*
 
 ### 9.2 Hash = SHA-256, packet level only
 v6 spec decision 2: `pld_digest = SHA-256(PAYLOAD)`, one gateware core. Only this level
@@ -252,7 +266,110 @@ markers are ordinary payload tokens per v6, so the encoding needs no special cas
 boundaries; rejected at these sizes. **Open:** the per-packet CTR counter-offset rule for
 streams spanning packets (offset by stream byte position vs. per-packet IV from the
 committed key material) — pin jointly with the recomputation design, which is still in
-flux.
+flux. **Resolved 2026-12-09 (§9.5):** offset by *transcript* position. Unit `i` of the
+serialization is the token at context position `i` of the whole session, and it is
+encrypted with keystream bytes `[4i, 4i+4)` whichever packet carries it.
+
+### 9.5 Session keystream rule: one keystream per session, addressed by transcript position (2026-12-09)
+
+**What was wrong with the P0 rule.** P0 pinned one key per request/response exchange with
+per-direction IVs, each direction's stream encrypted from keystream position 0
+(`key ‖ iv_in ‖ iv_out`). That is sound for exactly one exchange with one packet per
+direction, and fails in the two cases the deployment needs:
+
+- **Multi-turn sessions.** In turn 2 the model's context is `request 1 ‖ response 1 ‖
+  request 2`, so a previous response is followed by a new request. Under the same key,
+  request 2 encrypted from position 0 under `iv_in` reuses request 1's keystream: `ct₁ ⊕
+  ct₂ = pt₁ ⊕ pt₂`, a two-time pad on low-entropy tokens (every unit's top byte is 0
+  because ids are below `2^24`, so the plaintext structure is known in advance). The only
+  way out compatible with that rule is fresh key material per turn, but then one model
+  context spans several `H2`, response 1 is "output" under one statement and "input" under
+  the next, and nothing ties a token's cipher position to its context position.
+- **Challenging a response packet other than the first.** The P0 rule defined no keystream
+  position for packet `k > 0` of a stream (single-packet stub). Restarting each packet at
+  position 0 reuses keystream across the response's packets. Continuing a per-direction
+  stream makes packet `k`'s counter offset depend on the byte lengths of that direction's
+  earlier packets, a direction-relative offset unrelated to the context position the
+  challenge is about. And the P3 gadget could prove only a stream starting at counter 2,
+  byte 0, so a non-first packet was not provable at all. Since the use case is *sampling*
+  packets (paper §1), "challenge any packet" is the core case, not an edge case.
+
+**Decision (`prover/ref/token_recorder.py`).** One key material per **session**,
+`key (16) ‖ iv (12)`, 28 bytes, `H2 = SHA-256(key ‖ iv)`. One keystream
+`KS = E_K(iv ‖ BE32(2)) ‖ E_K(iv ‖ BE32(3)) ‖ …`, addressed by **transcript position**: the
+token at context position `p`, whichever direction carries it, is unit `p` and is
+encrypted with `KS[4p, 4p+4)`. Packet `k` carries the contiguous positions
+`[pos_k, pos_k + n_k)` of one direction; packets tile the transcript from 0, and
+`H1_k = SHA-256(serialize(tokens_k) ⊕ KS[4·pos_k, 4·(pos_k + n_k)))`.
+
+Consequences:
+- **No keystream reuse anywhere in a session.** Each position is encrypted once, so
+  directions, turns and packets occupy disjoint keystream intervals. Per-direction IVs, and
+  the recorder's `iv_in ≠ iv_out` check, are no longer needed.
+- **Multi-turn works directly.** Request 2 continues the keystream where response 1 ended.
+  A turn-`k` proof binds the prefix's already-recorded packets unchanged, under the same
+  `H2`.
+- **Any packet is provable on its own.** Its counter blocks are
+  `2 + ⌊pos/4⌋ + j`, and the first `4·(pos mod 4)` bytes of its first block go unused.
+  Both are public functions of its position. `aes_ctr_gadget(..., offset=4·pos)` pins the
+  counters from the public offset, never from the witness.
+- **Cipher position = model position.** The public `pos` is the context position the model
+  claims use for those tokens (§4.4). A recorded packet therefore cannot be re-read at
+  another position. Decrypting its ciphertext under another position's keystream gives an
+  internally consistent AES trace with the right ciphertext, which only the counter pins
+  reject; `test_aes_p3` ("re-read at another position") and `test_aes_trace`
+  (wrong public offset) gate exactly this.
+- **Ciphertext units do not depend on packetization.** A token's unit depends only on
+  `(key, iv, pos, token)`, which is the per-unit addressability §9.4 chose 4-byte units
+  for. Recomputation Option 1's per-unit tables work at any position.
+- **GCM compatibility, restated.** A session's packets, concatenated in position order,
+  are byte-identical to `AES-GCM(key, iv, serialize(transcript))` without the tag. A
+  streaming GCM core produces them, as does a CTR core that seeks to the packet's counter
+  block. A one-shot GCM call per packet, with the counter restarting at 2, is *not*
+  compatible: that is exactly the P0 rule's reuse.
+- **`H2` timing.** `H2` is fixed with the session's first request, before any response in
+  the session exists, so the §9.1 guarantee holds for every turn.
+
+**Rules the recorder side must enforce** (the reference is `record_session`):
+- a session opens with a request, which carries `KEY_COMMIT`;
+- positions are contiguous and append-only, and no position is ever encrypted twice. A
+  regenerated or edited continuation is a new session with fresh key material, never a
+  rewind. A later request carries only its new tokens, so a client that resends the full
+  history must open a new session per turn;
+- the packet start position is public. The verifier derives `pos_k = Σ_{i<k} PLD_LEN_i / 4`
+  from the certified log of the session, or checks a header field against it. Positions
+  leak nothing new, because packet lengths are already visible;
+- the 32-bit counter never wraps: `2 + ⌊(4·end − 1)/16⌋ ≤ 2^32 − 1`, about `1.7·10^10`
+  tokens per session.
+
+**Key granularity is separate from the position rule.** v6 decision 1 scopes a key to one
+request/response pair. If the interlock keeps that, the position rule still applies, with
+each exchange's key encrypting its own packets at their transcript positions. That is
+equally free of reuse, but a multi-turn proof must then open one `H2` (and one key
+schedule) per turn. This rule scopes the key to the session. **Align with the interlock
+spec** before P5: either amend v6 decision 1 to session scope, or keep per-exchange keys
+under the same position rule.
+
+**Alternative considered: a per-packet nonce** (TLS 1.3 style, `nonce_k = iv ⊕ f(pos_k)`,
+with the counter restarting at 2). It keeps one-shot per-packet GCM compatibility and
+avoids a partially used leading block. However, a token's ciphertext then depends on how
+the transcript was packetized, the circuit needs a 12-byte XOR per packet, and the nonce
+derivation becomes one more convention to pin. Rejected in favour of position addressing,
+which the 4-byte serialization (§9.4) was chosen to enable.
+
+**Status (2026-12-09).** The recorder implements this rule (`record_session`,
+`encrypt_tokens`, and `aes128_ctr_gcm(..., offset)`), and
+`prover/tests/vectors/token_binding_v0.json` now holds five sessions, including a two-turn
+session with split responses. The spec keeps its name, `token-binding-v0`, though its
+bytes changed.
+`ref/aes_trace.py` and `aes_ctr_gadget` prove a segment at any public offset. CPU gates
+pass: `test_token_recorder` 12/12 (including library AES-GCM cross-checks of offset
+slices and of whole multi-turn sessions), `test_aes_trace` 10/10 (including an
+exhaustive tamper fuzz of a mid-block segment and the wrong-offset rejection), and
+`test_sha256_trace` 5/5 (28-byte key material). GPU gates pass against the Rust
+verifier (H100, 2026-12-09): `test_aes_p3` 11/11, with each new position
+cheat rejected at `lin_sum` (the counter pins); `test_sha256_b2` 6/6; and
+`test_token_binding_tables` 5/5.
 
 ## 10. Token-side selection: one committed integer per token (2026-07-05)
 
@@ -336,9 +453,11 @@ paired), `XOR8` (2^16 paired, `key = a·256 + b -> a XOR b`), and a 16-bit-limb 
 SHA-256's `Ch`/`Maj`/σ if not decomposed to bytes. All are LogUp tables of the existing
 kind; the 2^16 size matches `range_slack`.
 
-Public inputs added to the claim list: `H1_in`, `H1_out`, `H2`, the IV/counter-offset
-convention, `PLD_LEN`, and the fixed serialization (§9.4). The verifier compiles all
-constraints from these — nothing prover-supplied.
+Public inputs added to the claim list: `H2` once per session; per bound packet its
+direction, start position `pos`, `PLD_LEN` and `H1`; the keystream rule (§9.5: offset
+`4·pos`, counters `2 + ⌊pos/4⌋ + j`); and the fixed serialization (§9.4). The verifier
+compiles all constraints from these, with nothing prover-supplied, and derives each `pos`
+from the certified log.
 
 ## 12. Roadmap
 
@@ -368,6 +487,10 @@ oracle — a phase is done when honest proofs ACCEPT and its targeted tampers RE
   `prover/tests/vectors/token_binding_v0.json` (4 deterministic vectors with
   ciphertext intermediates for the P1-P5 difftests). Multi-packet CTR offset:
   stubbed single-packet, still open with the recomputation design.
+  **Superseded 2026-12-09 by §9.5:** `record_session` (one keystream per session,
+  addressed by transcript position; key material `key ‖ iv`, 28 bytes);
+  `token_binding_v0.json` regenerated with 5 sessions, including a two-turn session with
+  split responses; `test_token_recorder` has 12 gates.
 - **P1 — tables and byte plumbing (2 days).** `SBOX`/`XTIME`/`XOR8` tables; token ->
   4-byte decomposition via `WordExtractionClaim`; negative tests (bad S-box entry, bad
   XOR, out-of-range byte).
@@ -437,6 +560,14 @@ oracle — a phase is done when honest proofs ACCEPT and its targeted tampers RE
   **P3 end-to-end 7/7 on the Spark** vs the Rust verifier: 1-block and
   3-block-partial positives against the recorder ciphertext; wrong-ct / key /
   plaintext / MixColumns-mid / IV cheats all REJECT.
+  **Session keystream update 2026-12-09 (§9.5):** the layout and gadget take a public
+  keystream offset (`trace`/`aes_ctr_gadget(..., offset=4·pos)`): counters start at `2 +
+  offset // 16`, and the first block may start mid-block. `test_aes_trace` is 10/10,
+  including an exhaustive fuzz of a mid-block segment and the wrong-offset rejection.
+  `test_aes_p3` now has 11 cases: positives for a mid-block response and a turn-2 second
+  response packet; cheats for the old per-direction restart, a one-block shift, and
+  re-reading the recorded ct at another position. **11/11 vs the Rust verifier** (H100,
+  2026-12-09).
 - **P4 — slim one-hot select (2 days).** `OneHotSelectClaim` per §10.1; swap the hidden
   path in `demo_maverick_full.py` off `route_top1`; add the input-side index-binding
   linear; share the output `tok` slots with `MaxClaim`; negative tests (two-hot,
@@ -445,7 +576,9 @@ oracle — a phase is done when honest proofs ACCEPT and its targeted tampers RE
   (`ui_real_proof.py` + the reference recorder from P0 supplying `H1/H2` as public
   inputs); extend `demo/gate.py` so the regression gate covers the binding; end-to-end
   ACCEPT plus one tamper per §4.4 link (swap a bound token, swap a key, swap a
-  ciphertext byte).
+  ciphertext byte). Under the session keystream rule (§9.5) each bound packet is one
+  `aes_ctr_gadget` at `offset = 4·pos`, with its plaintext wired to the tokens at context
+  positions `[pos, pos + n)` (add a tamper that binds a packet at a shifted position).
 - **P6 — audit checkpoint A-TB1 (2 days).** Independent agent per the audit procedure:
   transcript completeness, verifier coverage, emission-order parity, negative-test
   coverage for every new check — plus a degrees-of-freedom pass over the new claims

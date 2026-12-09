@@ -30,7 +30,7 @@ def _vec_key_materials():
 
 def test_digest_matches_hashlib_on_p0_vectors():
     for km in _vec_key_materials():
-        assert len(km) == 40
+        assert len(km) == 28
         t = st.sha256_one_block(km)          # asserts digest + constraints
         assert t["digest"] == hashlib.sha256(km).digest()
 
@@ -40,10 +40,9 @@ def test_h2_equals_recorder():
     # material IS the recorder's H2, and the constraint system accepts it as
     # the public pin.
     key = bytes(range(16))
-    iv_in = bytes(range(12))
-    iv_out = bytes(range(1, 13))
-    rec = tr.record([1, 2], [3], key, iv_in, iv_out)
-    t = st.sha256_one_block(key + iv_in + iv_out)
+    iv = bytes(range(12))
+    rec = tr.record_session(key, iv, [("in", [1, 2]), ("out", [3])])
+    t = st.sha256_one_block(key + iv)
     assert t["digest"].hex() == rec["H2"]
     assert not st.check_constraints(t, digest=bytes.fromhex(rec["H2"]))
 

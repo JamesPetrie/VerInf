@@ -333,16 +333,24 @@ import aes_trace as _at
 
 
 def aes_ctr_gadget(tape, tables, key, iv, plaintext, ct_public=None,
-                   _tamper=None):
-    """Prove ct = AES128-CTR(key, iv, plaintext) with the GCM counter layout,
-    for committed key/iv/plaintext bytes. `tables` is
+                   offset=0, _tamper=None):
+    """Prove ct = plaintext XOR KS[offset, offset + len(plaintext)) for the
+    AES128-CTR keystream KS of (key, iv) with the GCM counter layout, for
+    committed key/iv/plaintext bytes. `tables` is
     register_binding_tables(tape, with_xor=True) — the P1 tables.
+
+    `offset` is PUBLIC: the keystream byte offset of the first plaintext
+    byte. For a packet whose first token sits at transcript position pos it
+    is TOKEN_BYTES·pos (token_recorder: one keystream per session,
+    addressed by transcript position), so a response packet other than the
+    first, or a later turn's request, is proven at its own position. The
+    counter pins are derived from it, never from the witness.
 
     If `ct_public` is given (bytes), the ciphertext is additionally pinned to
     it as a public constant (the standalone P3 gate). In the full binding the
     ciphertext instead feeds the SHA-256 gadget (H1 = SHA256(ct)), and key,
     iv, and plaintext bytes are wired to the key-material and token-stream
-    commitments.
+    commitments (the plaintext to the tokens at positions [pos, pos + n)).
 
     Returns the dict of committed class WitnessTensors for that wiring.
     `_tamper(trace_dict)` is the TEST hook for negative cases.
@@ -350,11 +358,11 @@ def aes_ctr_gadget(tape, tables, key, iv, plaintext, ct_public=None,
     from claims import EmbeddingLookupClaim
     from tape import WitnessTensor
 
-    t = _at.trace(key, iv, plaintext)
+    t = _at.trace(key, iv, plaintext, offset)
     if _tamper is not None:
         _tamper(t)
     idx, pool_vals = _at.pool_layout(t)
-    S = _at.sites(t)
+    S = _at.sites(t, offset)
 
     # committed byte classes (flat, range-checked), concatenated into the pool
     parts = {}
@@ -367,8 +375,7 @@ def aes_ctr_gadget(tape, tables, key, iv, plaintext, ct_public=None,
 
     # public pins: counter suffixes and Rcon operands (whole classes public)
     tape.lincomb([parts["ctr_bytes"]], [1],
-                 [b for j in range(t["nblocks"])
-                  for b in (_at.CTR_START + j).to_bytes(4, "big")])
+                 _at.counter_suffix_bytes(offset, len(plaintext)))
     tape.lincomb([parts["ks_rcon_b"]], [1], list(_at.RCON))
     if ct_public is not None:
         tape.lincomb([parts["ct_bytes"]], [1], list(ct_public))
