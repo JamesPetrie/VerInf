@@ -1,7 +1,7 @@
 """B2 end-to-end: SHA256(key material) == H2, proven and Rust-verified —
 the first full slice of the token binding (token-binding.md §12 P2).
 
-The gadget commits the 40-byte key material (as byte-position strides) and
+The gadget commits the 28-byte key material (as byte-position strides) and
 proves its SHA-256 digest equals the PUBLIC H2 from the reference recorder,
 composed entirely from existing claims + LinCombClaim against the frozen
 layout of ref/sha256_trace.py.

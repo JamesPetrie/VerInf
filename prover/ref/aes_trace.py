@@ -10,8 +10,12 @@ ciphertext against token_recorder.aes128_ctr_gcm and fuzz single-value tampers
 to show the system has no unconstrained slots. The tape compile and the Rust
 handler are both written against THIS layout and difftested against it.
 
-Scope: one AES-CTR invocation — one (key, iv) pair, N = ceil(len(pt)/16)
-counter blocks with the GCM counter layout iv || BE32(CTR_START + j)
+Scope: one AES-CTR segment — the plaintext encrypted with keystream bytes
+[offset, offset + len(pt)) of one (key, iv) keystream; a packet whose first
+token sits at transcript position pos has the PUBLIC offset 4·pos. The
+segment covers N counter blocks iv || BE32(CTR_START + offset // 16 + j),
+starting `lead = offset % 16` bytes into its first block and possibly ending
+inside its last, with the GCM counter layout
 (token_recorder pins CTR_START = 2). The key schedule is committed ONCE per
 key and shared by every block. SBOX and the GF(2^8) doubling that derives
 XTIME and RCON are imported from token_recorder — single source of truth for
@@ -60,7 +64,8 @@ tamper fuzz walks exactly these, via COMMITTED/_slots):
     iv_bytes[12]      free committed input, shared by all blocks
 
   Per block j (of N):
-    ctr_bytes[j][4]   counter suffix, pinned PUBLIC to BE32(CTR_START + j)
+    ctr_bytes[j][4]   counter suffix, pinned PUBLIC to
+                      BE32(CTR_START + offset // 16 + j)
     s_ark[j][11][16]  state after AddRoundKey, rounds 0..10; s_ark[j][10] is
                       the keystream block. ark_xor operands: a = the round
                       input byte (counter block / mc_out / shifted SubBytes),
@@ -78,17 +83,19 @@ tamper fuzz walks exactly these, via COMMITTED/_slots):
                       4 XOR8s (a = running accumulator, b = next term),
                       3 committed mids, final z in mc_out, which then feeds
                       the round's ark_xor key linear
-    pt_bytes[j][<=16] free committed input (last block may be partial)
+    pt_bytes[j][<=16] free committed input (first block may start at lead,
+                      last block may be partial; see block_spans)
     ct_bytes[j][<=16] ciphertext: ct = keystream ^ pt
-                      (a = s_ark[j][10][i], b = pt byte); keys in
+                      (a = s_ark[j][10][lo_j + i], b = pt byte, lo_j = lead
+                      for j = 0 and 0 after); keys in
     ct_k[j][<=16]
 
 Lookup counts: per key 40 sbox + 170 xor (10 rcon + 160 word); per block
 160 sbox + 144 xtime + 176 ark + 576 MixColumns + <=16 ct xors. Unused
-keystream bytes of a partial final block stay constrained — they are ark_xor
-outputs — they simply have no ct_xor consuming them.
+keystream bytes of a partial first or last block stay constrained — they are
+ark_xor outputs — they simply have no ct_xor consuming them.
 """
-from token_recorder import (SBOX, _gf_mul, aes128_ctr_gcm,
+from token_recorder import (SBOX, _gf_mul, aes128_ctr_gcm, ctr_blocks,
                             CTR_START, KEY_BYTES, IV_BYTES, AES_BLOCK)
 
 XTIME = [_gf_mul(x, 2) for x in range(256)]     # public table: y = 2x in GF(2^8)
@@ -124,14 +131,41 @@ def _slots(obj, path=()):
                 yield obj, i, path + (i,)
 
 
-def trace(key, iv, plaintext):
-    """Full witness trace for one AES-128-CTR invocation. Every int leaf of
+def block_spans(offset, n):
+    """PUBLIC block layout of the segment KS[offset, offset + n): returns
+    (first, spans) where block j of the segment has counter suffix
+    BE32(CTR_START + first + j) and span (lo, pt_lo, ln): its keystream bytes
+    [lo, lo + ln) encrypt plaintext bytes [pt_lo, pt_lo + ln). Only the
+    first block can start inside (lo = offset % 16); only the last can end
+    early. Raises if the 32-bit counter would wrap (token_recorder)."""
+    first, count, lead = ctr_blocks(offset, n)
+    spans = []
+    for j in range(count):
+        lo = lead if j == 0 else 0
+        pt_lo = AES_BLOCK * j - lead if j else 0
+        spans.append((lo, pt_lo, min(AES_BLOCK - lo, n - pt_lo)))
+    return first, spans
+
+
+def counter_suffix_bytes(offset, n):
+    """The PUBLIC counter-suffix bytes of the segment KS[offset, offset + n),
+    flat in block order: what the ctr_bytes class is pinned to."""
+    first, spans = block_spans(offset, n)
+    return [b for j in range(len(spans))
+            for b in (CTR_START + first + j).to_bytes(4, "big")]
+
+
+def trace(key, iv, plaintext, offset=0):
+    """Full witness trace for one AES-128-CTR segment: `plaintext` encrypted
+    with keystream bytes [offset, offset + len(plaintext)). Every int leaf of
     the COMMITTED classes is a committed variable of the future claim (the
-    two PUBLIC classes, ctr_bytes and ks_rcon_b, are pinned to constants)."""
+    two PUBLIC classes, ctr_bytes and ks_rcon_b, are pinned to constants).
+    `offset` and the block count are public parameters, not witness."""
     assert len(key) == KEY_BYTES and len(iv) == IV_BYTES
     assert len(plaintext) > 0, "empty payloads are never recorded"
-    nblocks = (len(plaintext) + AES_BLOCK - 1) // AES_BLOCK
-    t = {"nblocks": nblocks, "iv_bytes": list(iv)}
+    first, spans = block_spans(offset, len(plaintext))
+    nblocks = len(spans)
+    t = {"nblocks": nblocks, "offset": offset, "iv_bytes": list(iv)}
 
     # key schedule — once per key, shared by every block
     rk = [list(key)]
@@ -162,8 +196,8 @@ def trace(key, iv, plaintext):
     t.update({k: [] for k in ("ctr_bytes", "pt_bytes", "s_ark", "s_sub",
                               "ark_k", "mc_xt", "mc_k", "mc_mid", "mc_out",
                               "ct_k", "ct_bytes")})
-    for j in range(nblocks):
-        ctr4 = list((CTR_START + j).to_bytes(4, "big"))
+    for j, (lo, pt_lo, ln) in enumerate(spans):
+        ctr4 = list((CTR_START + first + j).to_bytes(4, "big"))
         t["ctr_bytes"].append(ctr4)
 
         s_ark, ark_k = [], []
@@ -205,11 +239,11 @@ def trace(key, iv, plaintext):
             else:
                 ark(shifted, rnd)        # final round: no MixColumns
 
-        chunk = list(plaintext[AES_BLOCK * j: AES_BLOCK * (j + 1)])
+        chunk = list(plaintext[pt_lo: pt_lo + ln])
         ks10 = s_ark[10]                 # keystream block
         t["pt_bytes"].append(chunk)
-        t["ct_k"].append([256 * ks10[i] + chunk[i] for i in range(len(chunk))])
-        t["ct_bytes"].append([ks10[i] ^ chunk[i] for i in range(len(chunk))])
+        t["ct_k"].append([256 * ks10[lo + i] + chunk[i] for i in range(ln)])
+        t["ct_bytes"].append([ks10[lo + i] ^ chunk[i] for i in range(ln)])
         t["s_ark"].append(s_ark)
         t["s_sub"].append(s_sub)
         t["ark_k"].append(ark_k)
@@ -224,13 +258,25 @@ def trace(key, iv, plaintext):
 
 # ------------------------------------------------------------- constraints
 
-def check_constraints(t):
+def check_constraints(t, offset=None):
     """Evaluate every constraint of the claim layout on a trace. Returns a
     list of (name, index, residual) for every NON-ZERO residual; empty list
     == satisfied. Exact integer arithmetic. Every equation references only
     committed slots and public constants — never recomputed honest values —
-    so a satisfying trace IS a valid witness for the future claim."""
+    so a satisfying trace IS a valid witness for the future claim.
+
+    `offset` is the PUBLIC keystream offset the statement claims (default:
+    the one the trace was built for); the counter pins and the keystream
+    byte each ct_xor reads are derived from it, never from the witness."""
     bad = []
+    offset = t["offset"] if offset is None else offset
+    n_pt = sum(len(c) for c in t["pt_bytes"])          # PLD_LEN, public
+    first, spans = block_spans(offset, n_pt)
+    if [ln for _lo, _p, ln in spans] != [len(c) for c in t["pt_bytes"]]:
+        # the claim's shapes are public: a trace laid out for another offset
+        # is a different claim list, not a witness for this one
+        return [("segment_layout", offset,
+                 [len(c) for c in t["pt_bytes"]])]
 
     def req(name, idx, lhs, rhs=0):
         if lhs != rhs:
@@ -274,8 +320,8 @@ def check_constraints(t):
                      t["ks_xor_k"][i - 1][4 * w + r], cur[4 * w + r])
 
     # blocks
-    for b in range(t["nblocks"]):
-        ctr4 = (CTR_START + b).to_bytes(4, "big")
+    for b, (lo, _pt_lo, ln) in enumerate(spans):
+        ctr4 = (CTR_START + first + b).to_bytes(4, "big")
         for i in range(4):
             req("ctr_public", (b, i), t["ctr_bytes"][b][i], ctr4[i])
         ark_in = t["iv_bytes"] + t["ctr_bytes"][b]
@@ -316,18 +362,18 @@ def check_constraints(t):
                 xor8("ark_xor", (b, rnd, i), ark_in[i], rk[rnd][i],
                      t["ark_k"][b][rnd][i], t["s_ark"][b][rnd][i])
         ks10 = t["s_ark"][b][10]
-        for i in range(len(t["pt_bytes"][b])):
-            xor8("ct_xor", (b, i), ks10[i], t["pt_bytes"][b][i],
+        for i in range(ln):
+            xor8("ct_xor", (b, i), ks10[lo + i], t["pt_bytes"][b][i],
                  t["ct_k"][b][i], t["ct_bytes"][b][i])
     return bad
 
 
-def aes_ctr(key, iv, plaintext):
+def aes_ctr(key, iv, plaintext, offset=0):
     """Reference entry point: trace + checker + oracle cross-check."""
-    t = trace(key, iv, plaintext)
+    t = trace(key, iv, plaintext, offset)
     bad = check_constraints(t)
     assert not bad, f"constraint system unsatisfied on honest trace: {bad[:5]}"
-    assert t["ciphertext"] == aes128_ctr_gcm(key, iv, plaintext), \
+    assert t["ciphertext"] == aes128_ctr_gcm(key, iv, plaintext, offset), \
         "ciphertext mismatch vs token_recorder oracle"
     return t
 
@@ -358,12 +404,16 @@ def key_values(t, xor_sites_list):
     return [deref(s["k"]) for s in xor_sites_list]
 
 
-def sites(t):
+def sites(t, offset=None):
     """The canonical site enumeration the circuit emits — one entry per
     lookup, with operands as (class, path) refs into the committed classes.
     This is the single source of truth the gadget composes from; the tests
     assert its equations coincide with check_constraints on honest and
-    tampered traces (same relations, derived independently above)."""
+    tampered traces (same relations, derived independently above).
+    `offset` is the PUBLIC keystream offset (default: the trace's)."""
+    offset = t["offset"] if offset is None else offset
+    n_pt = sum(len(c) for c in t["pt_bytes"])
+    _first, spans = block_spans(offset, n_pt)
     sbox_sites, xtime_sites, xor_sites_list = [], [], []
 
     def X(a, b, k, z):
@@ -387,7 +437,7 @@ def sites(t):
                   ("ks_xor_k", (i - 1, 4 * w + r)), ("rk", (i, 4 * w + r)))
 
     # blocks
-    for b in range(t["nblocks"]):
+    for b, (lo, _pt_lo, ln) in enumerate(spans):
         for rnd in range(11):
             if rnd > 0:
                 for i in range(16):
@@ -425,13 +475,13 @@ def sites(t):
                             X(acc_ref, term_refs[step],
                               ("mc_k", (b, rnd - 1, i, step)), z_ref)
                             acc_ref = z_ref
-        for i in range(len(t["pt_bytes"][b])):
-            X(("s_ark", (b, 10, i)), ("pt_bytes", (b, i)),
+        for i in range(ln):
+            X(("s_ark", (b, 10, lo + i)), ("pt_bytes", (b, i)),
               ("ct_k", (b, i)), ("ct_bytes", (b, i)))
 
-    publics = ([{"ref": ("ctr_bytes", (b, i)),
-                 "value": (CTR_START + b).to_bytes(4, "big")[i]}
-                for b in range(t["nblocks"]) for i in range(4)]
+    ctr = counter_suffix_bytes(offset, n_pt)
+    publics = ([{"ref": ("ctr_bytes", (b, i)), "value": ctr[4 * b + i]}
+                for b in range(len(spans)) for i in range(4)]
                + [{"ref": ("ks_rcon_b", (i,)), "value": RCON[i]}
                   for i in range(10)])
     return {"sbox": sbox_sites, "xtime": xtime_sites,

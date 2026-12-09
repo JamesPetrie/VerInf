@@ -11,7 +11,7 @@ composed against THIS layout; every committed class below maps 1:1 to a
 committed variable, and every `req` name to an emitted constraint family.
 
 Single-block scope (the B2 = SHA256(key material) = H2 slice; message length
-a multiple of 4 and < 56, so 40-byte key material -> exactly one padded
+a multiple of 4 and < 56, so 28-byte key material -> exactly one padded
 block). Multi-block chaining lands with the H1 streams in P3.
 
 Arithmetization (bit-level, vectorized over rounds; one block). Everything

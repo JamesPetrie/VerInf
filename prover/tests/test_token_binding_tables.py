@@ -44,7 +44,7 @@ def _commit(tape, name, vals):
 def run_positive_token_bytes():
     """Byte decomposition == reference serialization, and Rust ACCEPTs."""
     core._COSET_POWERS_K_CACHE.clear()
-    toks = _vec("blocky")["tokens_in"] + _vec("blocky")["tokens_out"]
+    toks = [t for p in _vec("blocky")["packets"] for t in p["tokens"]]
     ser = serialize_tokens(toks)
 
     tape = Tape(CFG, lazy=True)

@@ -1,12 +1,14 @@
 """Reference recorder for the token-binding construction (paper Appendix E,
 analysis/token-binding.md §9/§12 P0).
 
-This file IS the byte-level spec the circuit must match: it maps
-(tokens_in, tokens_out, key material) to the three public digests
+This file IS the byte-level spec the circuit must match: it maps one
+session's transcript (its request and response packets, in order) and the
+session's key material to the public digests
 
-    H1_in  = SHA256( AES128_CTR(key, iv_in,  serialize(tokens_in))  )
-    H1_out = SHA256( AES128_CTR(key, iv_out, serialize(tokens_out)) )
-    H2     = SHA256( key || iv_in || iv_out )
+    H2        = SHA256( key || iv )                              per session
+    H1[k]     = SHA256( PAYLOAD[k] )                             per packet
+    PAYLOAD[k] = serialize(tokens[k]) XOR KS[4·pos[k] : 4·(pos[k] + n[k])]
+    KS        = E_K(iv || BE32(2)) || E_K(iv || BE32(3)) || ...  one keystream
 
 exactly as the recording side (e.g. the interlock frontend) computes them,
 and it is the test-vector source for every implementation phase (P1-P5).
@@ -23,16 +25,30 @@ format; a mismatch anywhere silently breaks the binding (B1/B2):
     counter block is inc32(J0) = IV || 0x00000002; block j uses
     IV || BE32(2 + j). PAYLOAD is ciphertext only — the GCM tag is never
     hashed (v6 interlock: nothing verifies tags; integrity comes from the
-    certificate chain).
-  * Key material: `key (16 bytes) || iv_in (12 bytes) || iv_out (12 bytes)`,
-    40 bytes total, hashed as-is for H2. One key per request/response
-    exchange (v6 spec decision 1), with DISTINCT per-direction IVs so the
-    two streams never reuse keystream. H2 is fixed with the request, before
-    the response exists.
-  * Packetization: single-packet-per-stream stub. The multi-packet CTR
-    counter-offset rule is deferred (token-binding.md §9.4, open) and must
-    be pinned jointly with the recomputation design before multi-packet
-    streams are recorded.
+    certificate chain). A session's payloads, concatenated in position
+    order, are AES-GCM(key, iv, serialize(transcript)) without the tag, so a
+    streaming GCM core, or a CTR core seeking to a packet's counter block,
+    produces every packet. The 32-bit counter never wraps.
+  * Key material: `key (16 bytes) || iv (12 bytes)`, 28 bytes, hashed as-is
+    for H2. One key material per session (v6 decision 1 widened from one
+    exchange to the session), fixed with the session's first request, before
+    any response exists, and never reused for another session.
+  * Packetization: one keystream per session, addressed by transcript
+    position (token-binding.md §9.5). The transcript is the session's tokens
+    in model-context order, requests and responses interleaved as they occur
+    (request 1, response 1, request 2, ...). The token at transcript
+    position p, whichever direction carries it, is unit p and is encrypted
+    with keystream bytes [4p, 4p + 4). Packet k carries the contiguous
+    positions [pos[k], pos[k] + n[k]) of one direction; packets tile the
+    transcript from position 0 in order, so every keystream byte is used at
+    most once per session, across directions, turns and packets alike. The
+    packet's start position is public (the verifier derives it from the
+    certified lengths of the session's earlier packets), and it is the same
+    context position the model uses for that token.
+  * Append-only: a position is never encrypted twice. A regenerated or
+    edited continuation is a new session (new key material), never a rewind,
+    and a later request carries only its new tokens; the earlier turns are
+    the session's already-recorded packets.
 
 The AES here is pure Python from FIPS-197 (S-box generated algebraically,
 not typed), validated by test_token_recorder.py against the FIPS-197
@@ -49,6 +65,8 @@ KEY_BYTES = 16           # AES-128
 IV_BYTES = 12            # 96-bit IV, GCM-compatible
 AES_BLOCK = 16
 CTR_START = 2            # GCM: ciphertext counter blocks start at inc32(J0)
+CTR_MAX = (1 << 32) - 1  # the 32-bit counter field must never wrap
+DIRECTIONS = ("in", "out")   # request, response
 
 
 # ---------------------------------------------------------------- AES-128
@@ -137,19 +155,35 @@ def _encrypt_block(rks, block):
     return bytes(s[r % 4][r // 4] for r in range(16))
 
 
-def aes128_ctr_gcm(key, iv, plaintext):
-    """AES-128-CTR with the GCM counter layout: block j of the keystream is
-    E_K( iv || BE32(CTR_START + j) ). Identical bytes to AES-GCM ciphertext
-    for the same (key, iv, plaintext)."""
+def ctr_blocks(offset, n):
+    """Keystream blocks that cover bytes [offset, offset + n): returns
+    (first, count, lead) — keystream block indices first .. first+count-1
+    (counter suffixes BE32(CTR_START + first + j)), with the segment starting
+    `lead` bytes into the first block. Raises if the counter would wrap."""
+    if offset < 0 or n <= 0:
+        raise ValueError(f"bad keystream segment (offset {offset}, length {n})")
+    first, lead = divmod(offset, AES_BLOCK)
+    count = (lead + n + AES_BLOCK - 1) // AES_BLOCK
+    if CTR_START + first + count - 1 > CTR_MAX:
+        raise ValueError("keystream exhausted: the 32-bit counter would wrap")
+    return first, count, lead
+
+
+def aes128_ctr_gcm(key, iv, plaintext, offset=0):
+    """AES-128-CTR with the GCM counter layout: keystream block j is
+    E_K( iv || BE32(CTR_START + j) ), and output byte i is
+    plaintext[i] XOR KS[offset + i]. At offset 0 the bytes are identical to
+    AES-GCM ciphertext for the same (key, iv, plaintext); at any offset they
+    are the matching slice of the AES-GCM ciphertext of the longer message."""
     assert len(key) == KEY_BYTES and len(iv) == IV_BYTES
+    if not plaintext:
+        return b""
+    first, count, lead = ctr_blocks(offset, len(plaintext))
     rks = _key_expand(key)
-    out = bytearray()
-    for j in range((len(plaintext) + AES_BLOCK - 1) // AES_BLOCK):
-        counter = iv + (CTR_START + j).to_bytes(4, "big")
-        ks = _encrypt_block(rks, counter)
-        chunk = plaintext[AES_BLOCK * j: AES_BLOCK * (j + 1)]
-        out.extend(p ^ k for p, k in zip(chunk, ks))
-    return bytes(out)
+    ks = bytearray()
+    for j in range(first, first + count):
+        ks.extend(_encrypt_block(rks, iv + (CTR_START + j).to_bytes(4, "big")))
+    return bytes(p ^ k for p, k in zip(plaintext, ks[lead:]))
 
 
 # ---------------------------------------------------- serialization + record
@@ -164,22 +198,43 @@ def serialize_tokens(tokens):
     return bytes(out)
 
 
-def record(tokens_in, tokens_out, key, iv_in, iv_out):
-    """The recorder: (tokens, key material) -> the three public digests,
-    plus the intermediates the circuit difftests need."""
-    if iv_in == iv_out:
-        raise ValueError("iv_in must differ from iv_out (keystream reuse)")
-    ct_in = aes128_ctr_gcm(key, iv_in, serialize_tokens(tokens_in))
-    ct_out = aes128_ctr_gcm(key, iv_out, serialize_tokens(tokens_out))
-    key_material = key + iv_in + iv_out
-    return {
-        "H1_in": hashlib.sha256(ct_in).hexdigest(),
-        "H1_out": hashlib.sha256(ct_out).hexdigest(),
-        "H2": hashlib.sha256(key_material).hexdigest(),
-        "ct_in": ct_in.hex(),
-        "ct_out": ct_out.hex(),
-        "key_material": key_material.hex(),
-    }
+def key_material(key, iv):
+    """The H2 preimage: key (16) || iv (12)."""
+    if len(key) != KEY_BYTES or len(iv) != IV_BYTES:
+        raise ValueError("key material is a 16-byte key and a 12-byte iv")
+    return bytes(key) + bytes(iv)
+
+
+def encrypt_tokens(key, iv, pos, tokens):
+    """PAYLOAD of a packet carrying transcript positions
+    [pos, pos + len(tokens)): unit p is encrypted with keystream bytes
+    [TOKEN_BYTES·p, TOKEN_BYTES·(p + 1))."""
+    return aes128_ctr_gcm(key, iv, serialize_tokens(tokens),
+                          offset=TOKEN_BYTES * pos)
+
+
+def record_session(key, iv, packets):
+    """The recorder: one session's key material and its packets, given in
+    transcript order as (direction, tokens) pairs -> the public digests (H2
+    once; per packet its start position and H1), plus the intermediates the
+    circuit difftests need. Positions are assigned contiguously from 0, so
+    no position is ever encrypted twice. The session opens with a request,
+    which carries the key commitment H2."""
+    km = key_material(key, iv)
+    if not packets or packets[0][0] != "in":
+        raise ValueError("a session opens with a request (it carries H2)")
+    out, pos = [], 0
+    for direction, tokens in packets:
+        if direction not in DIRECTIONS:
+            raise ValueError(f"direction {direction!r} is not one of {DIRECTIONS}")
+        if not tokens:
+            raise ValueError("empty payloads are never recorded")
+        ct = encrypt_tokens(key, iv, pos, tokens)
+        out.append({"dir": direction, "pos": pos, "ct": ct.hex(),
+                    "H1": hashlib.sha256(ct).hexdigest()})
+        pos += len(tokens)
+    return {"H2": hashlib.sha256(km).hexdigest(), "key_material": km.hex(),
+            "packets": out}
 
 
 # --------------------------------------------------------------- vectors
@@ -194,28 +249,42 @@ def _deterministic_bytes(seed, n):
     return bytes(out[:n])
 
 
+VECTOR_SESSIONS = [
+    # (name, [(direction, number of tokens), ...] in transcript order)
+    ("tiny", [("in", 1), ("out", 1)]),
+    ("blocky", [("in", 4), ("out", 4)]),            # block-aligned packets
+    ("uneven", [("in", 3), ("out", 7)]),            # response starts mid-block
+    ("prompt50", [("in", 50), ("out", 13)]),
+    # two turns, each response split into two packets: request 2 follows
+    # response 1 in the context, and most packets start mid-block
+    ("multiturn", [("in", 5), ("out", 4), ("out", 2),
+                   ("in", 3), ("out", 5), ("out", 4)]),
+]
+
+
 def make_vectors():
     """Deterministic test vectors for the circuit phases (P1-P5)."""
     vectors = []
-    for name, n_in, n_out in [("tiny", 1, 1), ("blocky", 4, 4),
-                              ("uneven", 3, 7), ("prompt50", 50, 13)]:
+    for name, shape in VECTOR_SESSIONS:
         seed = b"token-binding-v0/" + name.encode()
         key = _deterministic_bytes(seed + b"/key", KEY_BYTES)
-        iv_in = _deterministic_bytes(seed + b"/iv_in", IV_BYTES)
-        iv_out = _deterministic_bytes(seed + b"/iv_out", IV_BYTES)
-        toks_in = [int.from_bytes(_deterministic_bytes(seed + b"/ti%d" % i, 3),
-                                  "little") % 202048 for i in range(n_in)]
-        toks_out = [int.from_bytes(_deterministic_bytes(seed + b"/to%d" % i, 3),
-                                   "little") % 202048 for i in range(n_out)]
-        rec = record(toks_in, toks_out, key, iv_in, iv_out)
+        iv = _deterministic_bytes(seed + b"/iv", IV_BYTES)
+        packets = [(d, [int.from_bytes(_deterministic_bytes(
+                        seed + b"/p%d/t%d" % (k, i), 3), "little") % 202048
+                        for i in range(n)])
+                   for k, (d, n) in enumerate(shape)]
+        rec = record_session(key, iv, packets)
         vectors.append({
-            "name": name, "tokens_in": toks_in, "tokens_out": toks_out,
-            "key": key.hex(), "iv_in": iv_in.hex(), "iv_out": iv_out.hex(),
-            **rec,
+            "name": name, "key": key.hex(), "iv": iv.hex(),
+            "key_material": rec["key_material"], "H2": rec["H2"],
+            "packets": [{"dir": p["dir"], "pos": p["pos"], "tokens": toks,
+                         "ct": p["ct"], "H1": p["H1"]}
+                        for p, (_d, toks) in zip(rec["packets"], packets)],
         })
     return {"spec": "token-binding-v0", "token_bytes": TOKEN_BYTES,
             "ctr_start": CTR_START,
-            "key_material_layout": "key16 || iv_in12 || iv_out12",
+            "key_material_layout": "key16 || iv12",
+            "keystream_offset": "token_bytes * transcript position",
             "vectors": vectors}
 
 

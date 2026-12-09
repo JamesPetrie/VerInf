@@ -2,154 +2,271 @@
  "spec": "token-binding-v0",
  "token_bytes": 4,
  "ctr_start": 2,
- "key_material_layout": "key16 || iv_in12 || iv_out12",
+ "key_material_layout": "key16 || iv12",
+ "keystream_offset": "token_bytes * transcript position",
  "vectors": [
   {
    "name": "tiny",
-   "tokens_in": [
-    4121
-   ],
-   "tokens_out": [
-    48093
-   ],
    "key": "f8bcd9da40d76809e6bccc13ab2b6f5e",
-   "iv_in": "d78c82698f53e29b4c642439",
-   "iv_out": "03b53082e1c14211fd39f490",
-   "H1_in": "4ee22a0ebe8bd0c49c397f2d94bd07c2a3aa3c9678fd1b28f67eda2213e47755",
-   "H1_out": "4de01bac3bcd4e42a9602e4e22b3a5f697493323f42faeeec673890a53e76f3a",
-   "H2": "7bd8271e0bf1372dcb49668b1014f5640e18c28e0474a3e4cb90edd6353ddbd3",
-   "ct_in": "af30efc4",
-   "ct_out": "0c21692f",
-   "key_material": "f8bcd9da40d76809e6bccc13ab2b6f5ed78c82698f53e29b4c64243903b53082e1c14211fd39f490"
+   "iv": "89b5e6bb21edde2d09948442",
+   "key_material": "f8bcd9da40d76809e6bccc13ab2b6f5e89b5e6bb21edde2d09948442",
+   "H2": "1ea45c923a56df81fba21266640cb9069ff77bf172f35da6c9f3bd7a59c539e3",
+   "packets": [
+    {
+     "dir": "in",
+     "pos": 0,
+     "tokens": [
+      91496
+     ],
+     "ct": "c9d7f4c2",
+     "H1": "4b8ceb0fa5328558a3fbe1572cf9e1f3dec5b887f0b176d58dfab41b748f4d64"
+    },
+    {
+     "dir": "out",
+     "pos": 1,
+     "tokens": [
+      23037
+     ],
+     "ct": "36870eaf",
+     "H1": "4b883abe3da1e734398bf6398a52f76e762839bb40b82f2491058b82001d7a1e"
+    }
+   ]
   },
   {
    "name": "blocky",
-   "tokens_in": [
-    69974,
-    32319,
-    41494,
-    29304
-   ],
-   "tokens_out": [
-    90933,
-    40182,
-    57995,
-    92540
-   ],
    "key": "842afd6f8511386ae33dd439dc256d97",
-   "iv_in": "48e8c8b9b4e2846b76cd0a9c",
-   "iv_out": "240c164b3218eb01b36cd0cb",
-   "H1_in": "7f2ead461f66100c39629b749086fc55ba4ab9a76cdfb338cfe073e2010ce929",
-   "H1_out": "af91644e0312984d2cacac7c9e8dba0365d41625cec82c951c1101ba186ae3ef",
-   "H2": "1ba098da0a187737655e806860b601581a0c79462198ee5738fa330a153e2d60",
-   "ct_in": "7a09c2402d97d2d00ff06fe440f23f28",
-   "ct_out": "34c08a4e665605e32c3d7d6f7292f7bb",
-   "key_material": "842afd6f8511386ae33dd439dc256d9748e8c8b9b4e2846b76cd0a9c240c164b3218eb01b36cd0cb"
+   "iv": "62bcbe2e77a194f8025ea06d",
+   "key_material": "842afd6f8511386ae33dd439dc256d9762bcbe2e77a194f8025ea06d",
+   "H2": "5d6bbeb01c70e6b05a067252a5940a8d98beb32e8335253ab42d3178ff3944d9",
+   "packets": [
+    {
+     "dir": "in",
+     "pos": 0,
+     "tokens": [
+      87628,
+      48170,
+      160475,
+      56767
+     ],
+     "ct": "ac73f89002236847df54beaddab6ca56",
+     "H1": "177824652d4bceb9dbac8937e37a7eb503652d8e4b13876d46d0f219a3561d12"
+    },
+    {
+     "dir": "out",
+     "pos": 4,
+     "tokens": [
+      43648,
+      73675,
+      183487,
+      101261
+     ],
+     "ct": "c3eb006171c9886aae3172e948f4f1d5",
+     "H1": "a6847f87be4f940a702ecc875847930e27e19e9fd47e76a54436bbcabffafecc"
+    }
+   ]
   },
   {
    "name": "uneven",
-   "tokens_in": [
-    105598,
-    70376,
-    58714
-   ],
-   "tokens_out": [
-    156853,
-    53856,
-    198419,
-    100081,
-    5629,
-    133540,
-    52636
-   ],
    "key": "f5b84f2a84a0ce1318bad42f1d6cc046",
-   "iv_in": "ece4454eb2fab8a2ecbeea5b",
-   "iv_out": "7f9237d608060777b4a977ef",
-   "H1_in": "54b933b56048f73aabce132b06054aae2ee07b84aebe4d130af620f017b318c0",
-   "H1_out": "9715c1b760728b5cd081c966a46feaaa424085d1dccac595f261b87d6eceef21",
-   "H2": "953d2091967611cb0849d0928e3862e845c4c6d2f89bbfe9e2db9f66e69ce269",
-   "ct_in": "15fdf540ec04386bd62e5b4f",
-   "ct_out": "2163f14a08f77fc8d5b1dfa14c2782dbe8ed96262cfaa032da362fdb",
-   "key_material": "f5b84f2a84a0ce1318bad42f1d6cc046ece4454eb2fab8a2ecbeea5b7f9237d608060777b4a977ef"
+   "iv": "f3a4618c56443b2d31adf869",
+   "key_material": "f5b84f2a84a0ce1318bad42f1d6cc046f3a4618c56443b2d31adf869",
+   "H2": "95b42c92abaccf3bbb1cc307e022836049247d37e7e37747e7ae47253e01a640",
+   "packets": [
+    {
+     "dir": "in",
+     "pos": 0,
+     "tokens": [
+      188490,
+      95070,
+      101169
+     ],
+     "ct": "b9bb64b2c8a6cdbe9a965d48",
+     "H1": "696eb3f0d659f2f4d6b9b4aa09f5ddb555af57d37be5bc9d0689e79266161994"
+    },
+    {
+     "dir": "out",
+     "pos": 3,
+     "tokens": [
+      56855,
+      26333,
+      180383,
+      109388,
+      101246,
+      134931,
+      16282
+     ],
+     "ct": "3509dcda18069410cfcfb14e03695a81e98e1e8c30296e7f3d893b73",
+     "H1": "d7b65dcfa768fac4bd8481610a1e7db1033ee0d6190e0265706fc8ac03a5a617"
+    }
+   ]
   },
   {
    "name": "prompt50",
-   "tokens_in": [
-    104321,
-    158418,
-    174569,
-    102702,
-    125141,
-    88877,
-    38745,
-    152329,
-    173170,
-    144578,
-    39124,
-    147504,
-    126311,
-    92690,
-    48811,
-    199668,
-    177897,
-    181017,
-    191771,
-    151331,
-    143922,
-    86632,
-    74863,
-    168157,
-    130955,
-    138689,
-    100452,
-    40932,
-    181086,
-    136752,
-    135228,
-    105077,
-    28863,
-    110876,
-    66568,
-    175554,
-    101540,
-    50695,
-    97913,
-    7250,
-    179539,
-    46872,
-    3417,
-    124442,
-    76669,
-    70755,
-    122402,
-    160843,
-    41793,
-    110459
-   ],
-   "tokens_out": [
-    95961,
-    55121,
-    147650,
-    81364,
-    10794,
-    92683,
-    186645,
-    137563,
-    21312,
-    165705,
-    48972,
-    124504,
-    50888
-   ],
    "key": "2f6094baec96fa350485a32bbc424bde",
-   "iv_in": "dee9dfff49ca1bb01ccc8479",
-   "iv_out": "14de028191ae140837b0d445",
-   "H1_in": "734cd87d5b847f4bc0b959a9d926fc690a5d1522cbc918b11af1a212e5c1d406",
-   "H1_out": "c7f6f0a831f7f2d39729c966c080a65273755c8d83a7c0cc6169fe17ffc4d083",
-   "H2": "557c2c2ea11f7045c43668d67691311530cb81290fda33711831ab876b1d837c",
-   "ct_in": "f57c11a87e2551c0aea7b1de286d20b0f79aea7642165a81db1674625024c80f6d33227bb3d455ca433fc07be742f61f619da5af8f54e8b531717dbdc15ef96635282eca4e6081637531ba761e8fb70d329ca7818ccb67425788a4803010fc8761aef51bd8114a7a0b2fb6880a3c9b1aa1d98a94c05c6977aaae8d772c0458ae48dc24ee631267adace5780c3003523064a4296406d48a21b6ca482bfdbe935a5c260aeb735a012828d2eadb5c983d070f0be849091b0fe798cf10e6cc95e7cc5b5deec71aba6a48",
-   "ct_out": "33f162b1a07d14a8f311e967feef5a0ee0c2af94405a9fb61f45c6ef5d14125adc51bebb19f82be17cc9a0459ac57d50771c6ccb",
-   "key_material": "2f6094baec96fa350485a32bbc424bdedee9dfff49ca1bb01ccc847914de028191ae140837b0d445"
+   "iv": "c40a3dc601a77b7346355843",
+   "key_material": "2f6094baec96fa350485a32bbc424bdec40a3dc601a77b7346355843",
+   "H2": "3017139d57077c171139afdbae807b04a8044864c371ec1f13d3bfcc14acd57c",
+   "packets": [
+    {
+     "dir": "in",
+     "pos": 0,
+     "tokens": [
+      126997,
+      40936,
+      114242,
+      142028,
+      168263,
+      100431,
+      32853,
+      142253,
+      136402,
+      178355,
+      72333,
+      39449,
+      134699,
+      160835,
+      70171,
+      1129,
+      94623,
+      161291,
+      48263,
+      133347,
+      95407,
+      44258,
+      189082,
+      123837,
+      123339,
+      107580,
+      63696,
+      143814,
+      85941,
+      101732,
+      118460,
+      198617,
+      178234,
+      179077,
+      70107,
+      133058,
+      134628,
+      20757,
+      70621,
+      124661,
+      1341,
+      182223,
+      178027,
+      193592,
+      201608,
+      13029,
+      191966,
+      128497,
+      148701,
+      177371
+     ],
+     "ct": "80ea93474cb469b0e7788b240f1fdcb2146e12b242423ec3316e4e919a571014743e3f2f5b93c7393c90feb8fb8344dc0aedba6ed3842de86c6358a68dd6071726ec5fa0452ccf661d5fff49a199002a3e51b262765e161453ac29f3d9cd37e328eb680c912728e0f6e6c5e13130150edb1613e503e8fbf92a73bafef885df3abd0a3978016e85fd9eaf81b1f1fa1b1347a9c77232fa130d9ffce2026513eedfcc594fd40ed72eebf5ab2069d5873545f9e060a04e99c42f7660e4773ba8e039716a857a7f7eeb8a",
+     "H1": "85c234dabc9e2f76e6285ab4a137210429bc47601f91ccb29b7e973e4351256c"
+    },
+    {
+     "dir": "out",
+     "pos": 50,
+     "tokens": [
+      70400,
+      152475,
+      55901,
+      81352,
+      136716,
+      151534,
+      77644,
+      106596,
+      175247,
+      75673,
+      33252,
+      9631,
+      32338
+     ],
+     "ct": "f201f78fe45d01eede6d7c064448066eed89cbc4241fe301fee89fb8be1c346132912db65f7faae0c6377c155deaaa0b569326e0",
+     "H1": "7c3e3cbe181756532f6ff690259c8f0363a7ca0ace94dd70d7fbe594b8af55a6"
+    }
+   ]
+  },
+  {
+   "name": "multiturn",
+   "key": "9f581e71beb9dc3b3d91047676d76e3b",
+   "iv": "fee845865e233b54f07769a5",
+   "key_material": "9f581e71beb9dc3b3d91047676d76e3bfee845865e233b54f07769a5",
+   "H2": "5e3dfdde157dd5f2f6a072329c95461339ee99502ed3b53a9c4692d061311e01",
+   "packets": [
+    {
+     "dir": "in",
+     "pos": 0,
+     "tokens": [
+      191339,
+      197214,
+      54099,
+      162784,
+      106900
+     ],
+     "ct": "d57122a6ba6799098b89e4fadc7b02de944f2098",
+     "H1": "fa3a5d1b434419baa498532fec9b521dc7d9a9fd1297ed04b5cd7ee69cdd2d73"
+    },
+    {
+     "dir": "out",
+     "pos": 5,
+     "tokens": [
+      89976,
+      124011,
+      38929,
+      161834
+     ],
+     "ct": "d82e712427ed747b0854f2cce3502612",
+     "H1": "fbd9a5fb4d6997e9d29627191a112963a8766aaeec2b3522e77f9e732e535866"
+    },
+    {
+     "dir": "out",
+     "pos": 9,
+     "tokens": [
+      152657,
+      158716
+     ],
+     "ct": "4ceea4bf3ff3f561",
+     "H1": "4313b0350d4ae5f106195f2d740f56b6446282e21d2063a21850ef0065f72387"
+    },
+    {
+     "dir": "in",
+     "pos": 11,
+     "tokens": [
+      95631,
+      145858,
+      155391
+     ],
+     "ct": "2ca4173f00bd5d400182946d",
+     "H1": "cdfd80c69caf2ca4734982902ff71fd590f5270302665360e351f87f659e3da0"
+    },
+    {
+     "dir": "out",
+     "pos": 14,
+     "tokens": [
+      145461,
+      65643,
+      89469,
+      161896,
+      4339
+     ],
+     "ct": "d05b6570c095061458002673bf494427dc7ceefa",
+     "H1": "ad1038efceeb08b5944e4d13d9fbdac23c6f5259dcaabf27a6b2bc3b284ba78a"
+    },
+    {
+     "dir": "out",
+     "pos": 19,
+     "tokens": [
+      86312,
+      133702,
+      73740,
+      168204
+     ],
+     "ct": "e495bfab0527bb8cb84e1d21051d6538",
+     "H1": "decb720133f18570533cff8aa44210859c3e7d0186cc9bed99211f232fb26504"
+    }
+   ]
   }
  ]
 }
